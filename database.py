@@ -15,13 +15,14 @@ class Intelligence(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     state = Column(String, default="Unknown")  # WI, NY, NV, etc.
-    category = Column(String)                 # Market, Legal, Competitor
+    category = Column(String)                 # 市場資訊, 法規資訊, 競品動態
     title = Column(String, nullable=False)
     content = Column(Text)
-    source_url = Column(String, unique=True)
-    source_type = Column(String, default="manual")
+    source_url = Column(String, unique=True, nullable=True)
+    source_type = Column(String, default="manual")  # manual, crawler
     is_manually_edited = Column(Boolean, default=False)
     created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 class CrawlerTarget(Base):
     __tablename__ = "crawler_targets"
@@ -29,11 +30,20 @@ class CrawlerTarget(Base):
     id = Column(Integer, primary_key=True, index=True)
     url = Column(String, unique=True, nullable=False)
     prompt = Column(Text)
-    schedule = Column(String)  # Daily, Weekly, etc.
+    schedule_frequency = Column(String, default="單次")  # 單次, 每日, 每月, 每年
+    schedule_year = Column(Integer, default=2026)
+    schedule_month = Column(Integer, nullable=True)
+    schedule_day = Column(Integer, nullable=True)
+    is_active = Column(Boolean, default=True)
+    last_run_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
 def init_db():
     Base.metadata.create_all(bind=engine)
+
+def drop_db():
+    """Drops all tables to handle migrations during development."""
+    Base.metadata.drop_all(bind=engine)
 
 def upsert_scraped_intelligence(state, category, title, content, source_url):
     """
@@ -47,7 +57,7 @@ def upsert_scraped_intelligence(state, category, title, content, source_url):
         
         if existing:
             if existing.is_manually_edited:
-                return "SKIPPED: Manually edited content protected."
+                return "SKIPPED"
             
             # 更新現有爬蟲資料
             existing.state = state
@@ -92,12 +102,20 @@ def insert_manual_intelligence(state, category, title, content, source_url=None)
     finally:
         db.close()
 
-def add_crawler_target(url, prompt, schedule):
+def add_crawler_target(url, prompt, frequency="單次", year=2026, month=None, day=None):
     db = SessionLocal()
     try:
-        target = CrawlerTarget(url=url, prompt=prompt, schedule=schedule)
+        target = CrawlerTarget(
+            url=url, 
+            prompt=prompt, 
+            schedule_frequency=frequency,
+            schedule_year=year,
+            schedule_month=month,
+            schedule_day=day
+        )
         db.add(target)
         db.commit()
+        db.refresh(target)
         return target
     finally:
         db.close()
@@ -105,9 +123,8 @@ def add_crawler_target(url, prompt, schedule):
 def get_intelligence_by_state(state):
     db = SessionLocal()
     try:
-        # 優先排序 crawler 來源，其次依時間排序
         return db.query(Intelligence).filter(Intelligence.state == state)\
-                 .order_by(Intelligence.source_type == 'crawler', Intelligence.created_at.desc()).all()
+                 .order_by(Intelligence.created_at.desc()).all()
     finally:
         db.close()
 
@@ -116,6 +133,6 @@ def get_active_states():
     db = SessionLocal()
     try:
         states = db.query(Intelligence.state).distinct().all()
-        return [s[0] for s in states]
+        return [s[0] for s in states if s[0]]
     finally:
         db.close()
